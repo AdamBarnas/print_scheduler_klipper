@@ -5,8 +5,8 @@ web interface (through Moonraker) or from the terminal.
 
 - A **Moonraker component** holds the schedule. It keeps jobs across restarts
   and starts each print when it is due.
-- **Klipper macros** (`SCHEDULE_PRINT`, `LIST_SCHEDULED_PRINTS`,
-  `CANCEL_SCHEDULED_PRINT`) appear in the web UI's Macros panel with input
+- **Klipper macros** (`SCHEDULE_PRINT`, `SCHEDULE_QUEUE`,
+  `LIST_SCHEDULED_PRINTS`, `CANCEL_SCHEDULED_PRINT`) appear in the web UI's Macros panel with input
   fields. Status messages show up in the console.
 - **Update Manager** integration lets you update it from the web UI like
   Klipper and Moonraker.
@@ -71,6 +71,20 @@ browser. Quote it if it contains spaces.
 
 Times use the printer host's timezone.
 
+### Scheduling from the file browser (job queue)
+
+Mainsail and Fluidd don't let add-ons put entries in the file right-click
+menu. Use Moonraker's job queue instead:
+
+1. Right-click one or more G-code files, then **Add to Queue**. You can
+   reorder them in the Queue panel.
+2. Run `SCHEDULE_QUEUE TIME=07:30` from the Macros panel, the console or
+   KlipperScreen's Macros menu.
+
+At that time the scheduler starts the queue, and the first file prints. With
+Moonraker's default `automatic_transition: False`, the queue then pauses
+until you start the next job, so nothing prints onto a full bed.
+
 ### What happens at start time
 
 - If Klipper is ready and idle, the print starts.
@@ -97,7 +111,7 @@ Set `MOONRAKER_URL` if Moonraker is not on `http://localhost:7125`.
 | Method | Endpoint                            | Params                               |
 |--------|-------------------------------------|--------------------------------------|
 | GET    | `/server/print_scheduler/list`      | –                                    |
-| POST   | `/server/print_scheduler/schedule`  | `filename`, `time` or `start_at` (epoch) |
+| POST   | `/server/print_scheduler/schedule`  | `filename` or `queue=true`; `time` or `start_at` (epoch) |
 | POST   | `/server/print_scheduler/cancel`    | `job_id` or `all=true`               |
 
 Jobs are stored in `~/printer_data/print_scheduler.json`.

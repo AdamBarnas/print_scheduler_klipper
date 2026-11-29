@@ -7,7 +7,11 @@
 #
 #   GET  /server/print_scheduler/list
 #   POST /server/print_scheduler/schedule   filename=<path> time=<spec>
+#   POST /server/print_scheduler/schedule   queue=true time=<spec>
 #   POST /server/print_scheduler/cancel     job_id=<id> | all=true
+#
+# A "queue" job starts Moonraker's job queue (files added with Mainsail's
+# right-click "Add to Queue") at the scheduled time.
 #
 # Install by linking this file into moonraker/moonraker/components/ and adding
 # a [print_scheduler] section to moonraker.conf.
@@ -130,6 +134,7 @@ class PrintScheduler:
 
         # Called from Klipper macros via action_call_remote_method()
         self.server.register_remote_method("print_scheduler_add", self._remote_add)
+        self.server.register_remote_method("print_scheduler_queue", self._remote_queue)
         self.server.register_remote_method("print_scheduler_list", self._remote_list)
         self.server.register_remote_method("print_scheduler_cancel", self._remote_cancel)
 
@@ -193,8 +198,22 @@ class PrintScheduler:
             raise SchedulerError(f"File not found: {name}")
         return os.path.relpath(full, root).replace(os.sep, "/")
 
+    @staticmethod
+    def _is_queue(job: Dict[str, Any]) -> bool:
+        return job.get("kind") == "queue"
+
+    def _label(self, job: Dict[str, Any]) -> str:
+        return "[job queue]" if self._is_queue(job) else job["filename"]
+
+    def _queued_count(self) -> Optional[int]:
+        try:
+            jq = self.server.lookup_component("job_queue")
+        except Exception:
+            return None
+        return len(getattr(jq, "queued_jobs", {}))
+
     def _describe(self, job: Dict[str, Any]) -> str:
-        line = f"#{job['id']} {job['filename']} @ {_fmt_ts(job['start_at'])}"
+        line = f"#{job['id']} {self._label(job)} @ {_fmt_ts(job['start_at'])}"
         if job["state"] == "scheduled":
             line += f" (in {_fmt_delta(job['start_at'] - time.time())})"
         else:
@@ -211,8 +230,16 @@ class PrintScheduler:
 
     # ------------------------------------------------------------------ actions
     def add_job(self, filename: str, time_spec: Optional[str] = None,
-                start_at: Optional[float] = None) -> Dict[str, Any]:
-        rel = self._resolve_file(filename)
+                start_at: Optional[float] = None,
+                queue: bool = False) -> Dict[str, Any]:
+        if queue:
+            if self._queued_count() is None:
+                raise SchedulerError(
+                    "Moonraker job queue is not available "
+                    "(add [job_queue] to moonraker.conf)")
+            rel = ""
+        else:
+            rel = self._resolve_file(filename)
         if start_at is None:
             if not time_spec:
                 raise SchedulerError("No time given")
@@ -221,6 +248,7 @@ class PrintScheduler:
             raise SchedulerError("Scheduled time is in the past")
         job = {
             "id": self.next_id,
+            "kind": "queue" if queue else "print",
             "filename": rel,
             "start_at": start_at,
             "created_at": time.time(),
@@ -231,6 +259,14 @@ class PrintScheduler:
         self.jobs.append(job)
         self._save()
         self._console(f"Scheduled {self._describe(job)}")
+        if queue:
+            count = self._queued_count()
+            if count:
+                self._console(f"Job queue currently holds {count} file(s); "
+                              "the first one will start")
+            else:
+                self._console("Job queue is empty - add files with "
+                              "right-click > Add to Queue before then")
         return job
 
     def cancel_jobs(self, job_id: Optional[int] = None,
@@ -246,7 +282,7 @@ class PrintScheduler:
         for j in targets:
             j["state"] = "cancelled"
             j["message"] = ""
-            self._console(f"Cancelled #{j['id']} {j['filename']}")
+            self._console(f"Cancelled #{j['id']} {self._label(j)}")
         self._save()
         return targets
 
@@ -299,11 +335,15 @@ class PrintScheduler:
                 reason = job.get("message") or "printer was unavailable"
                 self._finish(job, "missed", reason)
                 self._console(
-                    f"Missed scheduled print #{job['id']} {job['filename']}: "
+                    f"Missed scheduled print #{job['id']} {self._label(job)}: "
                     f"{reason}", error=True)
                 continue
             try:
-                self._resolve_file(job["filename"])
+                if self._is_queue(job):
+                    if not self._queued_count():
+                        raise SchedulerError("job queue is empty")
+                else:
+                    self._resolve_file(job["filename"])
             except SchedulerError as e:
                 self._finish(job, "failed", str(e))
                 self._console(f"Scheduled print #{job['id']} failed: {e}",
@@ -319,11 +359,15 @@ class PrintScheduler:
                         f"(will retry for up to "
                         f"{_fmt_delta(self.start_window - late)})")
                 return  # only one job can start at a time
-            kapis = self.server.lookup_component("klippy_apis")
             try:
                 self._console(f"Starting scheduled print #{job['id']} "
-                              f"{job['filename']}")
-                await kapis.start_print(job["filename"])
+                              f"{self._label(job)}")
+                if self._is_queue(job):
+                    jq = self.server.lookup_component("job_queue")
+                    await jq.start_queue()
+                else:
+                    kapis = self.server.lookup_component("klippy_apis")
+                    await kapis.start_print(job["filename"])
             except Exception as e:
                 job["message"] = str(e)
                 self._save()
@@ -342,6 +386,15 @@ class PrintScheduler:
             async with self._lock:
                 try:
                     self.add_job(str(filename), str(time))
+                except SchedulerError as e:
+                    self._console(str(e), error=True)
+        self._spawn(run())
+
+    def _remote_queue(self, time: str = "", **kw) -> None:
+        async def run():
+            async with self._lock:
+                try:
+                    self.add_job("", str(time), queue=True)
                 except SchedulerError as e:
                     self._console(str(e), error=True)
         self._spawn(run())
@@ -378,12 +431,13 @@ class PrintScheduler:
         return {"jobs": self.jobs, "server_time": time.time()}
 
     async def _handle_schedule(self, web_request) -> Dict[str, Any]:
-        filename = web_request.get_str("filename")
+        queue = web_request.get_boolean("queue", False)
+        filename = "" if queue else web_request.get_str("filename")
         time_spec = web_request.get_str("time", None)
         start_at = web_request.get_float("start_at", None)
         async with self._lock:
             try:
-                job = self.add_job(filename, time_spec, start_at)
+                job = self.add_job(filename, time_spec, start_at, queue)
             except SchedulerError as e:
                 raise self.server.error(str(e), 400)
         return {"job": job}
