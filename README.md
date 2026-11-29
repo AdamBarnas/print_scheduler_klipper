@@ -6,7 +6,8 @@ web interface (through Moonraker) or from the terminal.
 - A **Moonraker component** holds the schedule. It keeps jobs across restarts
   and starts each print when it is due.
 - **Klipper macros** (`SCHEDULE_PRINT`, `SCHEDULE_QUEUE`,
-  `LIST_SCHEDULED_PRINTS`, `CANCEL_SCHEDULED_PRINT`) appear in the web UI's Macros panel with input
+  `LIST_SCHEDULED_PRINTS`, `CANCEL_SCHEDULED_PRINT`,
+  `CLEAR_SCHEDULED_PRINTS`) appear in the web UI's Macros panel with input
   fields. Status messages show up in the console.
 - **Update Manager** integration lets you update it from the web UI like
   Klipper and Moonraker.
@@ -58,6 +59,7 @@ SCHEDULE_PRINT FILENAME=benchy.gcode TIME=2026-12-24T06:00
 LIST_SCHEDULED_PRINTS
 CANCEL_SCHEDULED_PRINT ID=3
 CANCEL_SCHEDULED_PRINT ALL=1
+CLEAR_SCHEDULED_PRINTS
 ```
 
 `FILENAME` is the path relative to the G-code root, as shown in the file
