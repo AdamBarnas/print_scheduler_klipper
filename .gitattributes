@@ -1,2 +1,7 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Files run on the printer host (Linux) - always LF
+*.py text eol=lf
+*.sh text eol=lf
+*.cfg text eol=lf

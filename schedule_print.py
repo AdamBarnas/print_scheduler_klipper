@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 
+import json
 import os
-import subprocess
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 GCODE_DIR = Path.home() / "printer_data" / "gcodes"
+MOONRAKER_URL = os.environ.get("MOONRAKER_URL", "http://localhost:7125")
 PAGE_SIZE = 10
 
 
@@ -164,18 +167,28 @@ def select_file(folder):
 
 
 def schedule_print(filename, at_time):
-    cmd = (
-        "curl -X POST http://localhost:7125/printer/print/start "
-        "-H 'Content-Type: application/json' "
-        f"-d '{{\"filename\":\"{filename}\"}}'"
+    """Schedule via the print_scheduler Moonraker component.
+
+    Returns (ok, message).
+    """
+    req = urllib.request.Request(
+        f"{MOONRAKER_URL}/server/print_scheduler/schedule",
+        data=json.dumps({"filename": filename, "time": at_time}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
     )
 
-    return subprocess.run(
-        ["at", at_time],
-        input=cmd + "\n",
-        text=True,
-        capture_output=True,
-    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            job = json.load(resp)["result"]["job"]
+            return True, f"Job #{job['id']}"
+    except urllib.error.HTTPError as e:
+        try:
+            return False, json.load(e)["error"]["message"]
+        except Exception:
+            return False, f"HTTP {e.code}: {e.reason}"
+    except urllib.error.URLError as e:
+        return False, f"Cannot reach Moonraker at {MOONRAKER_URL}: {e.reason}"
 
 
 def main():
@@ -199,25 +212,26 @@ def main():
     print()
     print("Examples:")
     print("01:42")
-    print("01:42 tomorrow")
+    print("+2h30m")
+    print("2026-12-24T06:00")
     print()
 
     at_time = input("Time: ").strip()
 
-    result = schedule_print(rel_path, at_time)
+    ok, message = schedule_print(rel_path, at_time)
 
     clear()
 
-    if result.returncode == 0:
+    if ok:
         print("PRINT SCHEDULED")
         print("=" * 20)
         print(file.name[:18])
         print()
-        print(result.stderr.strip())
+        print(message)
     else:
         print("ERROR")
         print("=" * 20)
-        print(result.stderr or result.stdout)
+        print(message)
 
 
 if __name__ == "__main__":
